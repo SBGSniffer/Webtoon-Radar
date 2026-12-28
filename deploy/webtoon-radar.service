@@ -1,0 +1,16 @@
+[Unit]
+Description=Webtoon Radar Discord Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/webtoon-radar
+EnvironmentFile=/opt/webtoon-radar/.env
+ExecStart=/opt/webtoon-radar/.venv/bin/python bot.py
+Restart=always
+RestartSec=5
+User=webtoon-radar
+
+[Install]
+WantedBy=multi-user.target

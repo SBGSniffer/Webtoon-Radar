@@ -1,0 +1,10 @@
+{
+  "webtoon": {
+    "header": "🛋️✨ **New WEBTOON Episode Released!**\n**{series_name} {language_badge}**\n### {title}",
+    "footer": "-# {release_subtext} • Snuggle in for a fresh chapter on WEBTOON!"
+  },
+  "instagram": {
+    "header": "{role_mention}📸 **Creator Instagram Update from @{username}—a little something new!**",
+    "footer": "> {caption}\n\n-# Posted {posted_at} • Shared by @{username}—enjoy!"
+  }
+}
