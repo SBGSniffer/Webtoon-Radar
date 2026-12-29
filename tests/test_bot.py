@@ -1488,8 +1488,8 @@ class ExistingCapabilityTests(unittest.IsolatedAsyncioTestCase):
                 values[key] = value
 
         self.assertEqual(values["GUILD_ID"], "")
-        self.assertEqual(values["BOT_ACTIVITY_TYPE"], "watching")
-        self.assertEqual(values["BOT_ACTIVITY_TEXT"], "Tracking WEBTOON updates")
+        self.assertEqual(values["BOT_ACTIVITY_TYPE"], "")
+        self.assertEqual(values["BOT_ACTIVITY_TEXT"], ""    )
 
     def test_role_config_allows_admin_fallback_without_owner_role(self):
         with patch.object(admin_module.runtime, "OWNER_ROLE_IDS", set()), patch.object(
