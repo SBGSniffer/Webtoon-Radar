@@ -4,6 +4,7 @@ import logging
 import os
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from string import Formatter
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,6 +26,7 @@ from utils.components_v2 import (
     webtoon_layout_view,
     webtoon_payload,
 )
+from utils.admin_alerts import send_admin_alert
 from utils.tracker_registry import (
     fetch_latest_episode,
     fetch_latest_instagram_post,
@@ -1201,6 +1203,281 @@ class TrackerCommandTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ExistingCapabilityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_admin_alert_sends_to_log_channel_and_every_owner_dm(self):
+        log_channel = SimpleNamespace(send=AsyncMock())
+        owner_one = SimpleNamespace(
+            id=11,
+            bot=False,
+            roles=[SimpleNamespace(id=401)],
+            send=AsyncMock(),
+        )
+        owner_two = SimpleNamespace(
+            id=12,
+            bot=False,
+            roles=[SimpleNamespace(id=402)],
+            send=AsyncMock(),
+        )
+        admin = SimpleNamespace(
+            id=13,
+            bot=False,
+            roles=[SimpleNamespace(id=403)],
+            send=AsyncMock(),
+        )
+        bot_member = SimpleNamespace(
+            id=14,
+            bot=True,
+            roles=[SimpleNamespace(id=401)],
+            send=AsyncMock(),
+        )
+        fake_bot = SimpleNamespace(
+            guilds=[
+                SimpleNamespace(
+                    members=[owner_one, owner_two, admin, bot_member]
+                )
+            ],
+            get_channel=Mock(return_value=log_channel),
+            fetch_channel=AsyncMock(),
+        )
+        container = discord.ui.Container(accent_color=0xE67E22)
+        container.add_item(discord.ui.TextDisplay("## Test alert"))
+
+        with patch.object(
+            admin_module.runtime,
+            "OWNER_ROLE_IDS",
+            {401, 402},
+        ), patch.object(
+            admin_module.runtime,
+            "ALLOWED_ROLE_IDS",
+            {403},
+        ), patch.dict(
+            os.environ,
+            {"LOG_CHANNEL_ID": "99"},
+            clear=False,
+        ):
+            await send_admin_alert(fake_bot, container)
+
+        log_channel.send.assert_awaited_once()
+        owner_one.send.assert_awaited_once()
+        owner_two.send.assert_awaited_once()
+        admin.send.assert_not_awaited()
+        bot_member.send.assert_not_awaited()
+        self.assertIs(
+            log_channel.send.await_args.kwargs["view"],
+            owner_one.send.await_args.kwargs["view"],
+        )
+
+    async def test_admin_alert_falls_back_to_all_admin_role_members(self):
+        log_channel = SimpleNamespace(send=AsyncMock())
+        first_admin = SimpleNamespace(
+            id=21,
+            bot=False,
+            roles=[SimpleNamespace(id=501)],
+            send=AsyncMock(
+                side_effect=discord.Forbidden(
+                    Mock(status=403, reason="Forbidden"),
+                    "DMs are closed",
+                )
+            )
+        )
+        second_admin = SimpleNamespace(
+            id=22,
+            bot=False,
+            roles=[SimpleNamespace(id=501)],
+            send=AsyncMock(),
+        )
+        fake_bot = SimpleNamespace(
+            guilds=[
+                SimpleNamespace(
+                    members=[first_admin, second_admin]
+                )
+            ],
+            get_channel=Mock(return_value=log_channel),
+            fetch_channel=AsyncMock(),
+        )
+        container = discord.ui.Container(accent_color=0xE67E22)
+        container.add_item(discord.ui.TextDisplay("## Test alert"))
+
+        with patch.object(
+            admin_module.runtime,
+            "OWNER_ROLE_IDS",
+            set(),
+        ), patch.object(
+            admin_module.runtime,
+            "ALLOWED_ROLE_IDS",
+            {501},
+        ), patch.dict(
+            os.environ,
+            {"LOG_CHANNEL_ID": "99"},
+            clear=False,
+        ):
+            await send_admin_alert(fake_bot, container)
+
+        log_channel.send.assert_awaited_once()
+        first_admin.send.assert_awaited_once()
+        second_admin.send.assert_awaited_once()
+
+    async def test_downtime_recovery_alert_reaches_log_and_owner_dms(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            data_dir = root / "data"
+            data_dir.mkdir()
+            log_path = data_dir / "bot.log"
+            log_path.write_text(
+                "\n".join(
+                    f"log line {index} " + "x" * 180
+                    for index in range(20)
+                ),
+                encoding="utf-8",
+            )
+            log_channel = SimpleNamespace(send=AsyncMock())
+            owner = SimpleNamespace(
+                id=11,
+                bot=False,
+                roles=[SimpleNamespace(id=601)],
+                send=AsyncMock(),
+            )
+            fake_bot = SimpleNamespace(
+                guilds=[SimpleNamespace(members=[owner])],
+                get_channel=Mock(return_value=log_channel),
+                fetch_channel=AsyncMock(),
+            )
+            last_seen = datetime.now(timezone.utc) - timedelta(minutes=5)
+
+            with patch.object(
+                admin_module.runtime,
+                "load_state",
+                return_value={"last_heartbeat_ts": last_seen.isoformat()},
+            ), patch.object(admin_module.runtime, "PROJECT_ROOT", root), patch.object(
+                admin_module.runtime,
+                "OWNER_ROLE_IDS",
+                {601},
+            ), patch.object(
+                admin_module.runtime,
+                "ALLOWED_ROLE_IDS",
+                set(),
+            ), patch.dict(
+                os.environ,
+                {"LOG_CHANNEL_ID": "99"},
+                clear=False,
+            ):
+                await bot.send_downtime_recovery_alert(fake_bot)
+
+        log_channel.send.assert_awaited_once()
+        owner.send.assert_awaited_once()
+        view = log_channel.send.await_args.kwargs["view"]
+        alert_text = " ".join(
+            child.content
+            for child in view.walk_children()
+            if isinstance(child, discord.ui.TextDisplay)
+        )
+        self.assertIn("Last Seen Alive (WIB)", alert_text)
+        self.assertIn("Estimated Downtime Duration", alert_text)
+        self.assertIn("log line 19", alert_text)
+        self.assertNotIn("log line 0", alert_text)
+        self.assertLessEqual(len(alert_text), 1900)
+        self.assertTrue(alert_text.endswith("```"))
+
+    async def test_heartbeat_persists_timestamp_every_60_seconds(self):
+        save_calls = []
+        is_closed = iter((False, False, True))
+        fake_bot = SimpleNamespace(is_closed=lambda: next(is_closed))
+
+        with patch.object(admin_module.runtime, "load_state", return_value={"saved": 1}), patch.object(
+            admin_module.runtime,
+            "save_state",
+            side_effect=lambda state: save_calls.append(state.copy()),
+        ), patch(
+            "cogs.admin_cog.asyncio.sleep",
+            new_callable=AsyncMock,
+        ) as sleep:
+            await bot.heartbeat_loop(fake_bot)
+
+        self.assertEqual(len(save_calls), 2)
+        for state in save_calls:
+            self.assertEqual(state["saved"], 1)
+            datetime.fromisoformat(state["last_heartbeat_ts"])
+        self.assertEqual(
+            [call.args[0] for call in sleep.await_args_list],
+            [60, 60],
+        )
+
+    async def test_voice_channel_reset_alert_reaches_log_and_owner_dm(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            data_dir = root / "data"
+            data_dir.mkdir()
+            (data_dir / "bot.log").write_text(
+                "voice reset test log\n",
+                encoding="utf-8",
+            )
+            log_channel = SimpleNamespace(send=AsyncMock())
+            owner = SimpleNamespace(
+                id=11,
+                bot=False,
+                roles=[SimpleNamespace(id=701)],
+                send=AsyncMock(),
+            )
+            fake_bot = SimpleNamespace(
+                user=SimpleNamespace(id=1),
+                guilds=[SimpleNamespace(members=[owner])],
+                get_channel=Mock(return_value=log_channel),
+                fetch_channel=AsyncMock(),
+            )
+            target_channel = SimpleNamespace(id=555, members=[])
+            member = SimpleNamespace(id=2)
+            before = SimpleNamespace(channel=target_channel)
+            after = SimpleNamespace(channel=None)
+            admin = AdminCog(fake_bot)
+
+            with patch.object(
+                admin_module.runtime,
+                "target_voice_channel_id",
+                555,
+            ), patch.object(
+                admin_module.runtime,
+                "voice_channel_was_occupied",
+                False,
+            ), patch.object(
+                admin_module.runtime,
+                "voice_alert_last_sent_monotonic",
+                None,
+            ), patch.object(
+                admin_module.runtime,
+                "PROJECT_ROOT",
+                root,
+            ), patch.object(
+                admin_module.runtime,
+                "OWNER_ROLE_IDS",
+                {701},
+            ), patch.object(
+                admin_module.runtime,
+                "ALLOWED_ROLE_IDS",
+                set(),
+            ), patch.dict(
+                os.environ,
+                {"LOG_CHANNEL_ID": "99"},
+                clear=False,
+            ):
+                await admin.on_voice_state_update(member, before, after)
+                alert_tasks = list(admin_module.runtime.voice_alert_tasks)
+                await asyncio.gather(*alert_tasks)
+                await admin.on_voice_state_update(member, before, after)
+                await asyncio.gather(
+                    *list(admin_module.runtime.voice_alert_tasks)
+                )
+
+        log_channel.send.assert_awaited_once()
+        owner.send.assert_awaited_once()
+        view = log_channel.send.await_args.kwargs["view"]
+        alert_text = " ".join(
+            child.content
+            for child in view.walk_children()
+            if isinstance(child, discord.ui.TextDisplay)
+        )
+        self.assertIn("Voice Channel Reset", alert_text)
+        self.assertIn("Timestamp (WIB)", alert_text)
+        self.assertIn("voice reset test log", alert_text)
+
     def test_environment_example_keeps_guild_id_optional(self):
         example_path = Path(__file__).resolve().parent.parent / ".env.example"
         values = {}
@@ -1213,6 +1490,32 @@ class ExistingCapabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(values["GUILD_ID"], "")
         self.assertEqual(values["BOT_ACTIVITY_TYPE"], "watching")
         self.assertEqual(values["BOT_ACTIVITY_TEXT"], "Tracking WEBTOON updates")
+
+    def test_role_config_allows_admin_fallback_without_owner_role(self):
+        with patch.object(admin_module.runtime, "OWNER_ROLE_IDS", set()), patch.object(
+            admin_module.runtime,
+            "ALLOWED_ROLE_IDS",
+            set(),
+        ), patch.object(
+            admin_module.runtime,
+            "load_dotenv",
+        ), patch.dict(
+            os.environ,
+            {
+                "OWNER_ROLE_ID": "",
+                "ADMIN_ROLE_ID": "801,802",
+                "ADMIN_ROLE_IDS": "",
+                "DISCORD_BOT_TOKEN": "test-token",
+            },
+            clear=False,
+        ):
+            admin_module.runtime.load_config_from_environment()
+
+            self.assertEqual(admin_module.runtime.OWNER_ROLE_IDS, set())
+            self.assertEqual(
+                admin_module.runtime.ALLOWED_ROLE_IDS,
+                {801, 802},
+            )
 
     def test_secret_redaction_filter_scrubs_message_arguments_and_tracebacks(self):
         secret = "unit-test-secret-value"
@@ -1378,8 +1681,142 @@ class ExistingCapabilityTests(unittest.IsolatedAsyncioTestCase):
                 "cogs.tracker_cog",
             ),
         )
-        self.assertFalse(bot.client.intents.members)
+        self.assertTrue(bot.client.intents.members)
         self.assertEqual(bot.VOICE_RECONNECT_WATCHDOG_INTERVAL_SECONDS, 60)
+
+    async def test_voice_keepalive_sends_opus_silence_every_15_seconds(self):
+        connected = True
+        sleeps = []
+        voice_client = SimpleNamespace(
+            is_connected=lambda: connected,
+            send_audio_packet=Mock(),
+        )
+
+        async def fake_sleep(delay):
+            nonlocal connected
+            sleeps.append(delay)
+            if len(sleeps) == 2:
+                connected = False
+
+        with patch("cogs.admin_cog.asyncio.sleep", side_effect=fake_sleep):
+            await admin_module.voice_keepalive_loop(voice_client)
+
+        self.assertEqual(sleeps, [15, 15])
+        voice_client.send_audio_packet.assert_called_once_with(
+            b"\xf8\xff\xfe",
+            encode=False,
+        )
+
+    async def test_voice_reconnect_uses_fast_single_flight_retry(self):
+        channel = SimpleNamespace(id=555)
+        voice_client = SimpleNamespace(
+            is_connected=Mock(return_value=True),
+            channel=channel,
+        )
+        guild = SimpleNamespace(voice_client=None)
+        channel.guild = guild
+        connect_attempts = 0
+
+        async def connect(**kwargs):
+            nonlocal connect_attempts
+            connect_attempts += 1
+            if connect_attempts < 3:
+                raise RuntimeError("temporary voice handshake failure")
+            if not guild.voice_client:
+                guild.voice_client = voice_client
+            return voice_client
+
+        channel.connect = AsyncMock(side_effect=connect)
+        fake_bot = SimpleNamespace(
+            user=SimpleNamespace(id=1),
+            get_channel=Mock(return_value=channel),
+            fetch_channel=AsyncMock(return_value=channel),
+        )
+        admin = AdminCog(fake_bot)
+        member = SimpleNamespace(id=1, guild=guild)
+        before = SimpleNamespace(channel=channel)
+        after = SimpleNamespace(channel=None)
+        sleeps = []
+
+        async def fake_sleep(delay):
+            sleeps.append(delay)
+
+        with patch.object(admin_module.runtime, "client", fake_bot), patch.object(
+            admin_module.runtime,
+            "target_voice_channel_id",
+            555,
+        ), patch(
+            "cogs.admin_cog.asyncio.sleep",
+            side_effect=fake_sleep,
+        ), patch.object(
+            admin_module,
+            "start_voice_keepalive",
+        ):
+            await admin.on_voice_state_update(member, before, after)
+            reconnect_task = admin_module.runtime.voice_reconnect_task
+            await admin.on_voice_state_update(member, before, after)
+            self.assertIs(admin_module.runtime.voice_reconnect_task, reconnect_task)
+            await reconnect_task
+
+        self.assertEqual(sleeps, [0.2, 0.2, 0.4])
+        self.assertEqual(channel.connect.await_count, 3)
+        self.assertEqual(
+            channel.connect.await_args_list[-1].kwargs,
+            {"self_deaf": True, "reconnect": False},
+        )
+
+    async def test_voice_reconnect_rotates_region_after_three_failures(self):
+        channel = SimpleNamespace(id=555, rtc_region=None)
+        voice_client = SimpleNamespace(
+            is_connected=Mock(return_value=True),
+            channel=channel,
+        )
+        guild = SimpleNamespace(voice_client=None)
+        channel.guild = guild
+        connect_attempts = 0
+
+        async def connect(**kwargs):
+            nonlocal connect_attempts
+            connect_attempts += 1
+            if connect_attempts <= 3:
+                raise RuntimeError("voice handshake failed")
+            guild.voice_client = voice_client
+            return voice_client
+
+        channel.connect = AsyncMock(side_effect=connect)
+        channel.edit = AsyncMock(return_value=channel)
+        fake_bot = SimpleNamespace(
+            user=SimpleNamespace(id=1),
+            get_channel=Mock(return_value=channel),
+            fetch_channel=AsyncMock(return_value=channel),
+        )
+        admin = AdminCog(fake_bot)
+        member = SimpleNamespace(id=1, guild=guild)
+        before = SimpleNamespace(channel=channel)
+        after = SimpleNamespace(channel=None)
+        sleeps = []
+
+        async def fake_sleep(delay):
+            sleeps.append(delay)
+
+        with patch.object(admin_module.runtime, "client", fake_bot), patch.object(
+            admin_module.runtime,
+            "target_voice_channel_id",
+            555,
+        ), patch(
+            "cogs.admin_cog.asyncio.sleep",
+            side_effect=fake_sleep,
+        ), patch.object(
+            admin_module,
+            "start_voice_keepalive",
+        ):
+            await admin.on_voice_state_update(member, before, after)
+            reconnect_task = admin_module.runtime.voice_reconnect_task
+            await reconnect_task
+
+        channel.edit.assert_awaited_once_with(rtc_region="japan")
+        self.assertEqual(channel.connect.await_count, 4)
+        self.assertEqual(sleeps, [0.2, 0.2, 0.4])
 
     async def test_setup_loads_modular_extensions_without_lore_panel(self):
         extensions = []

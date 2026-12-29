@@ -1,3 +1,4 @@
+import asyncio
 import functools
 import logging
 import os
@@ -21,6 +22,14 @@ target_voice_channel_id = None
 startup_was_instant_restart = None
 voice_restore_task = None
 voice_watchdog_task = None
+voice_connection_lock = asyncio.Lock()
+voice_keepalive_task = None
+voice_keepalive_client = None
+voice_reconnect_task = None
+heartbeat_task = None
+voice_channel_was_occupied = False
+voice_alert_last_sent_monotonic = None
+voice_alert_tasks = set()
 STARTUP_DEFAULT_ACTIVITY_TYPE = "watching"
 STARTUP_DEFAULT_ACTIVITY_TEXT = "Tracking WEBTOON updates"
 RESTART_NOTIFY_PATH = PROJECT_ROOT / ".restart_notify.json"
@@ -43,26 +52,32 @@ def load_config_from_environment():
     owner_role_ids = [
         role_id.strip()
         for role_id in os.getenv("OWNER_ROLE_ID", "").split(",")
+        if role_id.strip()
     ]
-    if not owner_role_ids or any(
+    if any(
         not role_id.isdigit() for role_id in owner_role_ids
     ):
         raise RuntimeError(
-            "OWNER_ROLE_ID must contain at least one numeric Discord role ID."
+            "OWNER_ROLE_ID must contain only numeric Discord role IDs."
         )
     OWNER_ROLE_IDS = {int(role_id) for role_id in owner_role_ids}
 
     if not os.getenv("DISCORD_BOT_TOKEN", "").strip():
         raise RuntimeError("DISCORD_BOT_TOKEN is not configured in .env.")
 
+    admin_role_ids = (
+        os.getenv("ADMIN_ROLE_ID", "").strip()
+        or os.getenv("ADMIN_ROLE_IDS", "")
+    )
     ALLOWED_ROLE_IDS = {
         int(role_id.strip())
-        for role_id in os.getenv("ADMIN_ROLE_IDS", "").split(",")
+        for role_id in admin_role_ids.split(",")
         if role_id.strip().isdigit()
     }
     if not ALLOWED_ROLE_IDS:
         raise RuntimeError(
-            "ADMIN_ROLE_IDS must contain at least one numeric Discord role ID."
+            "ADMIN_ROLE_ID or ADMIN_ROLE_IDS must contain at least one "
+            "numeric Discord role ID."
         )
 
 

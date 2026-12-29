@@ -31,6 +31,8 @@ releases and creator Instagram updates.
   between requests.
 - **Voice watchdog:** Restore the saved voice connection and monitor it with a
   60-second reconnect watchdog.
+- **Admin recovery alerts:** Mirror downtime and voice-channel reset alerts to
+  an optional log channel and configured owner/admin direct messages.
 - **Administration:** Edit announcement templates and bot messages, configure
   bot activity, and hot-reload or restart the bot.
 
@@ -78,14 +80,18 @@ is available.
    permissions to send messages, use Components v2, create threads and forum
    posts, and connect to voice if you plan to use the voice commands.
 2. Enable **Message Content Intent** if you want to use the `!edit` reply
-   command.
-3. Copy `.env.example` to `.env`. Set `DISCORD_BOT_TOKEN`, `ADMIN_ROLE_IDS`,
-   and `OWNER_ROLE_ID`. Role IDs may be comma-separated; Warm Pillow uses the
-   `MOM_ROLE_ID` to override the role mentioned as Mom in `/whois`; it
-   defaults to `1585770686763503748`. This does not change `OWNER_ROLE_ID`.
-   `GUILD_ID` is optional. `IG_SESSIONID` is optional and may help retrieve
-   public Instagram posts. Warm Pillow's displayed name comes from the
-   Discord bot profile, not an environment setting.
+   command and **Server Members Intent** so the bot can find role holders for
+   admin alert DMs.
+3. Copy `.env.example` to `.env`. Set `DISCORD_BOT_TOKEN` and `ADMIN_ROLE_IDS`
+   (or `ADMIN_ROLE_ID`). `OWNER_ROLE_ID` is optional; role IDs may be
+   comma-separated. Admin alerts DM every human member with an owner role, or
+   every member with an admin role when no owner role is configured, and post
+   to `LOG_CHANNEL_ID`. Warm Pillow uses `MOM_ROLE_ID` to override the role
+   mentioned as Mom in `/whois`; it defaults to `1585770686763503748`. This
+   does not change `OWNER_ROLE_ID`. `GUILD_ID` is optional. `IG_SESSIONID` is
+   optional and may help retrieve public Instagram posts. Warm Pillow's
+   displayed name comes from the Discord bot profile, not an environment
+   setting.
 4. Install the dependencies and start the bot:
 
 ```powershell
@@ -151,9 +157,9 @@ progress is saved after each episode. The backfill applies to WEBTOON episodes;
 an associated Instagram tracker is checked normally afterward.
 
 Tracker records are stored in `data/trackers.json` (initially
-`{"trackers": []}`). Episode and post history, voice settings, and activity
-settings are stored in `data/state.json`. Editable announcement templates are
-in `data/templates.json`.
+`{"trackers": []}`). Episode and post history, voice settings, activity
+settings, and the runtime heartbeat are stored in `data/state.json`. Editable
+announcement templates are in `data/templates.json`.
 
 ## Development
 

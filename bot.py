@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import sys
+from datetime import datetime, timedelta, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -10,14 +11,19 @@ import discord
 from discord.ext import commands
 
 import cogs.runtime_cog as runtime
+from utils.admin_alerts import create_admin_alert_card, send_admin_alert
 from utils.security import SecretRedactionFilter
 
 
 intents = discord.Intents.default()
 intents.voice_states = True
+intents.members = True
 intents.message_content = True
 
 VOICE_RECONNECT_WATCHDOG_INTERVAL_SECONDS = 60
+HEARTBEAT_INTERVAL_SECONDS = 60
+DOWNTIME_ALERT_THRESHOLD_SECONDS = 90
+WIB_TIMEZONE = timezone(timedelta(hours=7))
 
 
 def configure_logging():
@@ -106,6 +112,83 @@ async def voice_reconnect_watchdog():
         await restore_voice_connection_if_needed()
 
 
+def format_downtime_duration(seconds):
+    remaining = int(seconds)
+    days, remaining = divmod(remaining, 86400)
+    hours, remaining = divmod(remaining, 3600)
+    minutes, seconds = divmod(remaining, 60)
+    parts = []
+    if days:
+        parts.append(f"{days}d")
+    if hours:
+        parts.append(f"{hours}h")
+    if minutes:
+        parts.append(f"{minutes}m")
+    if seconds or not parts:
+        parts.append(f"{seconds}s")
+    return " ".join(parts)
+
+
+async def send_downtime_recovery_alert(bot_instance):
+    try:
+        state = runtime.load_state()
+    except (OSError, ValueError):
+        logging.warning(
+            "Could not read the previous heartbeat from state.json.",
+            exc_info=True,
+        )
+        return
+
+    heartbeat = state.get("last_heartbeat_ts")
+    if not isinstance(heartbeat, str) or not heartbeat.strip():
+        return
+    try:
+        last_seen = datetime.fromisoformat(
+            heartbeat.strip().replace("Z", "+00:00")
+        )
+    except ValueError:
+        logging.warning("Ignoring invalid last_heartbeat_ts in state.json.")
+        return
+    if last_seen.tzinfo is None:
+        last_seen = last_seen.replace(tzinfo=timezone.utc)
+    last_seen = last_seen.astimezone(timezone.utc)
+    now = datetime.now(timezone.utc)
+    downtime_seconds = (now - last_seen).total_seconds()
+    if downtime_seconds <= DOWNTIME_ALERT_THRESHOLD_SECONDS:
+        return
+
+    container = create_admin_alert_card(
+        "Unexpected Downtime Recovery",
+        [
+            (
+                "Last Seen Alive (WIB)",
+                last_seen.astimezone(WIB_TIMEZONE).strftime(
+                    "%Y-%m-%d %H:%M:%S WIB"
+                ),
+            ),
+            (
+                "Estimated Downtime Duration",
+                format_downtime_duration(downtime_seconds),
+            ),
+        ],
+        runtime.PROJECT_ROOT / "data" / "bot.log",
+    )
+    await send_admin_alert(bot_instance, container)
+
+
+async def heartbeat_loop(bot_instance):
+    while not bot_instance.is_closed():
+        try:
+            state = runtime.load_state()
+            state["last_heartbeat_ts"] = datetime.now(
+                timezone.utc
+            ).isoformat()
+            runtime.save_state(state)
+        except (OSError, TypeError, ValueError):
+            logging.exception("Could not save the bot heartbeat.")
+        await asyncio.sleep(HEARTBEAT_INTERVAL_SECONDS)
+
+
 @bot.event
 async def on_ready():
     is_first_ready = runtime.startup_was_instant_restart is None
@@ -115,6 +198,9 @@ async def on_ready():
         )
 
     logging.info("Logged in as %s", bot.user)
+
+    if is_first_ready:
+        await send_downtime_recovery_alert(bot)
 
     admin_cog = bot.get_cog("AdminCog")
     if admin_cog is None:
@@ -136,6 +222,8 @@ async def on_ready():
         runtime.voice_watchdog_task = asyncio.create_task(
             voice_reconnect_watchdog()
         )
+    if runtime.heartbeat_task is None or runtime.heartbeat_task.done():
+        runtime.heartbeat_task = asyncio.create_task(heartbeat_loop(bot))
 
     if not runtime.commands_synced:
         await bot.tree.sync()
@@ -200,6 +288,8 @@ if __name__ != "__main__":
         restore_voice_connection_if_needed
     )
     runtime.voice_reconnect_watchdog = voice_reconnect_watchdog
+    runtime.send_downtime_recovery_alert = send_downtime_recovery_alert
+    runtime.heartbeat_loop = heartbeat_loop
     runtime.bind_compatibility_api(bot)
     sys.modules[__name__] = runtime
 else:
