@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+DEPLOY_DIR=/opt/webtoon-radar
+
+while read oldrev newrev refname; do
+    if [ "$refname" = "refs/heads/main" ]; then
+        GIT_WORK_TREE="$DEPLOY_DIR" git checkout -f main
+        cd "$DEPLOY_DIR"
+        "$DEPLOY_DIR/.venv/bin/pip" install -r requirements.txt
+        sudo systemctl restart webtoon-radar.service
+    fi
+done

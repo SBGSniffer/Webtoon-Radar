@@ -1,0 +1,17 @@
+{
+  "trackers": [
+    {
+      "id": "the-prize-of-youth",
+      "name": "The Prize of Youth",
+      "language": "en",
+      "webtoon_url": "https://www.webtoons.com/en/romance/the-prize-of-youth/list?title_no=7463",
+      "webtoon_channel_id": 1581605721756405831,
+      "thread_id": 1586841461398446211,
+      "instagram_username": "june6month",
+      "instagram_channel_id": 1581605721756405831,
+      "role_id": null,
+      "auto_thread": true,
+      "cover_url": "https://swebtoon-phinf.pstatic.net/20260514_175/1778703694230yTuO1_JPEG/9Thumb_Poster_7463.jpg?type=crop540_540"
+    }
+  ]
+}

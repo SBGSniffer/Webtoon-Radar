@@ -1,0 +1,12 @@
+requests
+discord.py
+PyNaCl
+davey
+beautifulsoup4
+feedparser
+instaloader
+python-dotenv
+Pillow
+tzdata
+psutil
+deep-translator
