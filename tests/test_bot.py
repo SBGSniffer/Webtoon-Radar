@@ -1799,22 +1799,35 @@ class ExistingCapabilityTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_voice_reconnect_uses_fast_single_flight_retry(self):
+        action_order = []
         channel = SimpleNamespace(id=555)
         voice_client = SimpleNamespace(
             is_connected=Mock(return_value=True),
             channel=channel,
         )
+
+        async def disconnect(**kwargs):
+            action_order.append("disconnect")
+
+        async def clear_voice_state(**kwargs):
+            action_order.append("clear")
+            raise RuntimeError("temporary gateway failure")
+
         stale_voice_client = SimpleNamespace(
-            disconnect=AsyncMock(),
+            disconnect=AsyncMock(side_effect=disconnect),
             is_connected=Mock(return_value=False),
         )
-        guild = SimpleNamespace(voice_client=stale_voice_client)
+        guild = SimpleNamespace(
+            voice_client=stale_voice_client,
+            change_voice_state=AsyncMock(side_effect=clear_voice_state),
+        )
         channel.guild = guild
         connect_attempts = 0
 
         async def connect(**kwargs):
             nonlocal connect_attempts
             connect_attempts += 1
+            action_order.append("connect")
             if connect_attempts < 3:
                 raise RuntimeError("temporary voice handshake failure")
             guild.voice_client = voice_client
@@ -1855,6 +1868,11 @@ class ExistingCapabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sleeps, [0.2, 0.2, 0.4])
         self.assertEqual(channel.connect.await_count, 3)
         self.assertEqual(stale_voice_client.disconnect.await_count, 3)
+        self.assertEqual(guild.change_voice_state.await_count, 3)
+        self.assertEqual(
+            action_order,
+            ["clear", "disconnect", "connect"] * 3,
+        )
         self.assertTrue(
             all(
                 call.kwargs == {"force": True}
@@ -1863,7 +1881,58 @@ class ExistingCapabilityTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             channel.connect.await_args_list[-1].kwargs,
-            {"self_deaf": True, "reconnect": False},
+            {"timeout": 12.0, "self_deaf": True, "reconnect": False},
+        )
+
+    async def test_voice_reconnect_retries_connect_timeouts_immediately(self):
+        channel = SimpleNamespace(id=555)
+        voice_client = SimpleNamespace()
+        guild = SimpleNamespace(
+            voice_client=None,
+            change_voice_state=AsyncMock(),
+        )
+        channel.guild = guild
+        channel.connect = AsyncMock(
+            side_effect=[
+                asyncio.TimeoutError(),
+                asyncio.TimeoutError(),
+                voice_client,
+            ]
+        )
+        fake_bot = SimpleNamespace(
+            user=SimpleNamespace(id=1),
+            get_channel=Mock(return_value=channel),
+            fetch_channel=AsyncMock(return_value=channel),
+        )
+        admin = AdminCog(fake_bot)
+        member = SimpleNamespace(id=1, guild=guild)
+        before = SimpleNamespace(channel=channel)
+        after = SimpleNamespace(channel=None)
+        sleeps = []
+
+        async def fake_sleep(delay):
+            sleeps.append(delay)
+
+        with patch.object(admin_module.runtime, "client", fake_bot), patch.object(
+            admin_module.runtime,
+            "target_voice_channel_id",
+            555,
+        ), patch(
+            "cogs.admin_cog.asyncio.sleep",
+            side_effect=fake_sleep,
+        ), patch.object(
+            admin_module,
+            "start_voice_keepalive",
+        ):
+            await admin.on_voice_state_update(member, before, after)
+            await admin_module.runtime.voice_reconnect_task
+
+        self.assertEqual(sleeps, [0.2, 2.0, 2.0])
+        self.assertEqual(channel.connect.await_count, 3)
+        self.assertEqual(guild.change_voice_state.await_count, 1)
+        self.assertEqual(
+            channel.connect.await_args_list[-1].kwargs,
+            {"timeout": 12.0, "reconnect": False, "self_deaf": True},
         )
 
     async def test_admin_join_force_disconnects_instead_of_moving_client(self):
@@ -1984,7 +2053,10 @@ class ExistingCapabilityTests(unittest.IsolatedAsyncioTestCase):
             is_connected=Mock(return_value=True),
             channel=channel,
         )
-        guild = SimpleNamespace(voice_client=None)
+        guild = SimpleNamespace(
+            voice_client=None,
+            change_voice_state=AsyncMock(),
+        )
         channel.guild = guild
         connect_attempts = 0
 

@@ -1892,11 +1892,31 @@ class AdminCog(commands.Cog):
                         channel = runtime.client.get_channel(channel_id)
                         if channel is None:
                             channel = await self.bot.fetch_channel(channel_id)
+                        try:
+                            await channel.guild.change_voice_state(channel=None)
+                        except (
+                            discord.DiscordException,
+                            asyncio.TimeoutError,
+                            OSError,
+                            RuntimeError,
+                        ):
+                            logging.debug(
+                                "Ignoring error while clearing the gateway voice state.",
+                                exc_info=True,
+                            )
                         await force_disconnect_voice_client(guild)
-                        voice_client = await channel.connect(
-                            self_deaf=True,
-                            reconnect=False,
-                        )
+                        for connect_attempt in range(3):
+                            try:
+                                voice_client = await channel.connect(
+                                    timeout=12.0,
+                                    reconnect=False,
+                                    self_deaf=True,
+                                )
+                                break
+                            except asyncio.TimeoutError:
+                                if connect_attempt == 2:
+                                    raise
+                                await asyncio.sleep(2.0)
                         start_voice_keepalive(voice_client)
                         connection_succeeded = True
                     except (
